@@ -404,12 +404,15 @@
 
           saveStatus.value = 'saving';
           try {
-            // 傳送前先把照片拿掉，避免 payload 過大
             const roomsWithoutImages = rooms.value.map(r => ({ ...r, images: [] }));
             
-            // 移除 headers，讓瀏覽器自動處理，減少 CORS 被阻擋的機率
+            // 關鍵修改：強制加入保守標頭，確保避開嚴格的 CORS 檢查
             const response = await fetch(gasUrl.value, {
               method: 'POST',
+              redirect: 'follow',
+              headers: {
+                'Content-Type': 'text/plain;charset=utf-8'
+              },
               body: JSON.stringify({ action: 'save', rooms: roomsWithoutImages })
             });
 
@@ -423,9 +426,8 @@
           } catch (err) {
             console.error(err);
             saveStatus.value = 'error';
-            // 針對 Failed to fetch 加上專屬提示
             if (err.name === 'TypeError' && err.message === 'Failed to fetch') {
-              alert('連線被阻擋了！請回 Google 試算表後台檢查：部署時「存取權限」是否有改成「所有人」。');
+              alert('連線被阻擋了！請回 Google 試算表後台檢查：部署時「存取權限」是否有改成「所有人」，並確保有選擇「建立新版本」。');
             } else {
               alert('儲存失敗：' + err.message);
             }
@@ -445,8 +447,13 @@
           try {
             const roomsWithoutImages = rooms.value.map(r => ({ ...r, images: [] }));
 
+            // 關鍵修改：強制加入保守標頭，確保避開嚴格的 CORS 檢查
             const response = await fetch(gasUrl.value, {
               method: 'POST',
+              redirect: 'follow',
+              headers: {
+                'Content-Type': 'text/plain;charset=utf-8'
+              },
               body: JSON.stringify({ action: 'checkAI', rooms: roomsWithoutImages })
             });
 
@@ -457,7 +464,7 @@
             aiResponse.value = data.text;
           } catch (err) {
             if (err.name === 'TypeError' && err.message === 'Failed to fetch') {
-              aiError.value = '連線被阻擋了！請回 Google 試算表後台檢查：部署時「存取權限」是否有改成「所有人」。';
+              aiError.value = '連線被阻擋了！請回 Google 試算表後台檢查：部署時「存取權限」是否有改成「所有人」，並確保有選擇「建立新版本」。';
             } else {
               aiError.value = '發生錯誤：' + err.message;
             }
