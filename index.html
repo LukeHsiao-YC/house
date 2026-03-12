@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>新屋量測小助手</title>
+  
+  <!-- 引入 Tailwind CSS 方便排版 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 引入 FontAwesome 圖示 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <!-- 引入 Vue 3 (不需編譯，直接在瀏覽器執行) -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; }
+    .map-grid {
+      background-image: linear-gradient(#475569 1px, transparent 1px), linear-gradient(90deg, #475569 1px, transparent 1px);
+      background-size: 10% 10%;
+    }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-800 pb-20 md:pb-0">
+  <div id="app">
+    
+    <!-- 頂部導覽列 -->
+    <header class="bg-slate-800 text-white p-4 shadow-md flex justify-between items-center sticky top-0 z-10">
+      <h1 class="text-xl font-bold flex items-center gap-2">
+        <i class="fa-solid fa-ruler-combined"></i> 新屋量測小助手
+      </h1>
+      <div class="flex gap-2">
+        <label class="cursor-pointer bg-slate-700 hover:bg-slate-600 p-2 rounded-lg text-sm flex items-center gap-1 transition-colors hidden md:flex">
+          <i class="fa-solid fa-file-import"></i> 匯入
+          <input type="file" accept=".json" @change="importData" class="hidden" />
+        </label>
+        <button @click="exportData" class="bg-slate-700 hover:bg-slate-600 p-2 rounded-lg text-sm flex items-center gap-1 transition-colors hidden md:flex">
+          <i class="fa-solid fa-file-export"></i> 匯出
+        </button>
+        
+        <button 
+          @click="saveToGoogleSheets"
+          :disabled="saveStatus === 'saving'"
+          :class="['p-2 rounded-lg text-sm font-bold flex items-center gap-1 transition-colors', 
+            saveStatus === 'saving' ? 'bg-blue-400 cursor-not-allowed' :
+            saveStatus === 'success' ? 'bg-green-600' :
+            saveStatus === 'error' ? 'bg-red-600' : 'bg-blue-600 hover:bg-blue-500'
+          ]"
+        >
+          <i class="fa-solid fa-cloud-arrow-up"></i> 
+          <span>{{ saveStatusText }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="max-w-6xl mx-auto md:flex gap-6 p-4">
+      
+      <!-- 左側邊欄：房間選擇 -->
+      <div class="md:w-1/4 mb-6 md:mb-0">
+        <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+          <div class="p-3 bg-gray-100 font-semibold text-gray-700 border-b">空間列表</div>
+          <div class="flex flex-row md:flex-col overflow-x-auto">
+            <button
+              v-for="room in rooms" 
+              :key="room.id"
+              @click="activeRoomId = room.id"
+              :class="['flex-shrink-0 md:w-full text-left p-4 border-b last:border-0 hover:bg-blue-50 transition-colors',
+                activeRoomId === room.id ? 'bg-blue-100 text-blue-800 font-bold border-l-4 border-l-blue-600' : 'text-gray-600'
+              ]"
+            >
+              {{ room.name }}
+              <i v-if="room.l && room.w" class="fa-solid fa-circle-check inline ml-2 text-green-500 text-xs"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-6 bg-blue-50 rounded-xl p-4 border border-blue-100">
+          <h3 class="font-bold flex items-center gap-2 text-blue-800 mb-2">
+            <i class="fa-solid fa-database"></i> 雲端資料庫設定
+          </h3>
+          <p class="text-xs text-blue-600 mb-3">目前的 GAS 網址已預設載入，你可以隨時點擊按鈕檢查尺寸。</p>
+          <input
+            type="text"
+            v-model="gasUrl"
+            class="w-full p-2 border border-blue-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 mb-3 text-gray-500"
+          />
+          <button
+            @click="checkMeasurementsWithAI"
+            :disabled="isAiLoading || !gasUrl"
+            class="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white p-2 rounded-lg text-sm font-bold flex justify-center items-center gap-2 transition-colors"
+          >
+            <i class="fa-solid fa-robot"></i>
+            <span>{{ isAiLoading ? 'AI 思考中...' : '檢查是否有遺漏尺寸' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 右側主內容 -->
+      <div class="md:w-3/4 space-y-6" v-if="activeRoom">
+        
+        <!-- AI 回應區塊 -->
+        <div v-if="aiError" class="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-lg text-red-700 flex items-start gap-2">
+          <i class="fa-solid fa-circle-exclamation mt-1"></i>
+          <p class="text-sm">{{ aiError }}</p>
+        </div>
+        
+        <div v-if="aiResponse" class="bg-gradient-to-r from-indigo-50 to-blue-50 border border-indigo-100 p-6 rounded-xl shadow-sm">
+          <h3 class="font-bold text-indigo-800 mb-4 flex items-center gap-2">
+            <i class="fa-solid fa-robot"></i> AI 設計師的健檢報告
+          </h3>
+          <div class="text-sm text-gray-700 whitespace-pre-wrap leading-relaxed">{{ aiResponse }}</div>
+          <button @click="aiResponse = ''" class="mt-4 text-xs text-indigo-600 hover:text-indigo-800 underline">
+            關閉報告
+          </button>
+        </div>
+
+        <!-- 基礎尺寸卡片 -->
+        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+          <h2 class="text-2xl font-bold text-gray-800 mb-6 flex items-center gap-2">
+            {{ activeRoom.name }} <span class="text-sm font-normal text-gray-500 bg-gray-100 px-2 py-1 rounded">整體尺寸</span>
+          </h2>
+          
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+            <div>
+              <label class="block text-sm font-medium text-gray-600 mb-1">長度 (cm)</label>
+              <input type="number" v-model="activeRoom.l" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-lg" placeholder="450" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-600 mb-1">寬度 (cm)</label>
+              <input type="number" v-model="activeRoom.w" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-lg" placeholder="320" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-600 mb-1">淨高/天花板高 (cm)</label>
+              <input type="number" v-model="activeRoom.h" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-lg" placeholder="280" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-red-500 mb-1">最低樑下高度 (cm)</label>
+              <input type="number" v-model="activeRoom.beamH" class="w-full p-3 border border-red-200 bg-red-50 rounded-lg focus:ring-2 focus:ring-red-500 text-lg" placeholder="買高櫃必填" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-sm font-medium text-gray-600 mb-1">空間備註</label>
+            <textarea v-model="activeRoom.notes" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 h-24 resize-none" placeholder="例如：西曬嚴重、牆壁有點不平..."></textarea>
+          </div>
+        </div>
+
+        <!-- 互動平面圖與特徵 -->
+        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+          <div class="flex justify-between items-center mb-6">
+            <h2 class="text-xl font-bold text-gray-800">特徵與障礙物平面圖</h2>
+            <button @click="addFeature()" class="bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors">
+              <i class="fa-solid fa-plus"></i> 純文字新增
+            </button>
+          </div>
+
+          <div class="mb-6 bg-gray-50 p-4 rounded-lg border border-gray-200">
+            <p class="text-sm text-gray-600 mb-3 font-medium flex items-center gap-2">
+              <i class="fa-solid fa-location-dot text-blue-500"></i> 
+              點擊下方格線區域，直接在地板上放置插座或窗戶標記：
+            </p>
+            
+            <div v-if="!activeRoom.l || !activeRoom.w" class="w-full h-40 bg-gray-200 rounded-lg flex items-center justify-center text-gray-500 text-sm border-2 border-dashed border-gray-300">
+              請先在上方輸入空間的「長度」與「寬度」來解鎖互動平面圖
+            </div>
+            
+            <div v-else 
+                 class="relative w-full max-w-md mx-auto bg-white border-2 border-slate-400 shadow-inner rounded cursor-crosshair overflow-hidden" 
+                 :style="{ aspectRatio: `${activeRoom.l} / ${activeRoom.w}` }"
+                 @click="addMapFeature($event)">
+              
+              <div class="absolute inset-0 opacity-20 pointer-events-none map-grid"></div>
+              
+              <div v-for="feature in validFeatures" :key="feature.id"
+                   :class="['absolute w-6 h-6 -ml-3 -mt-3 rounded-full flex items-center justify-center cursor-pointer shadow-md transition-transform',
+                     activeFeatureId === feature.id ? 'bg-blue-600 text-white scale-125 z-10' : 'bg-yellow-400 text-yellow-900 hover:scale-110'
+                   ]"
+                   :style="{ left: feature.x + '%', top: feature.y + '%' }"
+                   @click.stop="activeFeatureId = feature.id">
+                <i class="fa-solid fa-location-dot text-xs"></i>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="activeRoom.features.length === 0" class="text-center py-8 text-gray-400 bg-gray-50 rounded-lg border-2 border-dashed border-gray-200">
+            還沒有新增任何標記。點擊上方平面圖，或按右上角按鈕新增！
+          </div>
+          
+          <div v-else class="space-y-4">
+            <div v-for="feature in activeRoom.features" :key="feature.id"
+                 @click="activeFeatureId = feature.id"
+                 :class="['flex flex-col md:flex-row gap-3 p-4 border rounded-lg items-start md:items-center relative transition-colors cursor-pointer',
+                   activeFeatureId === feature.id ? 'border-blue-400 bg-blue-50 ring-2 ring-blue-100' : 'border-gray-200 bg-gray-50'
+                 ]">
+              <div class="flex items-center gap-2 w-full md:w-auto">
+                <i v-if="feature.x != null" :class="['fa-solid fa-location-dot', activeFeatureId === feature.id ? 'text-blue-600' : 'text-yellow-600']"></i>
+                <select v-model="feature.type" class="p-2 border border-gray-300 rounded-lg bg-white shrink-0 w-full md:w-28 text-sm">
+                  <option v-for="t in featureTypes" :key="t" :value="t">{{ t }}</option>
+                </select>
+              </div>
+              
+              <input type="text" v-model="feature.desc" placeholder="位置描述 (如: 沙發後方)" class="p-2 border border-gray-300 rounded-lg w-full text-sm" />
+              
+              <div class="flex gap-2 w-full md:w-auto shrink-0">
+                <input type="number" v-model="feature.width" placeholder="寬/距牆(cm)" class="p-2 border border-gray-300 rounded-lg w-1/2 md:w-24 text-sm" />
+                <input type="number" v-model="feature.height" placeholder="離地高度(cm)" class="p-2 border border-gray-300 rounded-lg w-1/2 md:w-24 text-sm" />
+              </div>
+
+              <button @click.stop="deleteFeature(feature.id)" class="text-red-400 hover:text-red-600 p-2 absolute top-2 right-2 md:static md:top-auto md:right-auto">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 照片紀錄區塊 -->
+        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mt-6">
+          <div class="flex justify-between items-center mb-6">
+            <h2 class="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <i class="fa-solid fa-camera"></i> 現場照片紀錄
+            </h2>
+            <label class="cursor-pointer bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors">
+              <i class="fa-solid fa-plus"></i> 上傳照片
+              <input type="file" accept="image/*" multiple @change="handleImageUpload" class="hidden" />
+            </label>
+          </div>
+
+          <div v-if="!activeRoom.images || activeRoom.images.length === 0" class="text-center py-8 text-gray-400 bg-gray-50 rounded-lg border-2 border-dashed border-gray-200">
+            可以拍下這個空間的全景或特定角落，方便日後對照插座位置。
+          </div>
+          
+          <div v-else class="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div v-for="(imgSrc, idx) in activeRoom.images" :key="idx" class="relative group aspect-square rounded-lg overflow-hidden border border-gray-200 shadow-sm bg-gray-100 flex justify-center items-center">
+              <img :src="imgSrc" class="w-full h-full object-cover" />
+              <button @click="deleteImage(idx)" class="absolute top-2 right-2 bg-red-500 text-white w-6 h-6 rounded-full flex items-center justify-center md:opacity-0 group-hover:opacity-100 transition-opacity">
+                <i class="fa-solid fa-xmark text-xs"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { createApp, ref, computed, watch, onMounted } = Vue;
+
+    const DEFAULT_ROOMS = [
+      { id: 'living', name: '客廳', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+      { id: 'master', name: '主臥室', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+      { id: 'bed1', name: '次臥室 A', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+      { id: 'bed2', name: '次臥室 B', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+      { id: 'bath1', name: '主衛浴', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+      { id: 'bath2', name: '客衛浴', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+      { id: 'balcony', name: '陽台', l: '', w: '', h: '', beamH: '', notes: '', features: [], images: [] },
+    ];
+
+    const FEATURE_TYPES = ['插座', '網路孔', '冷氣排水', '開關', '窗戶', '門', '弱電箱', '水龍頭', '排水孔'];
+
+    createApp({
+      setup() {
+        // 從 localStorage 讀取紀錄，沒有就用預設值
+        const loadSavedRooms = () => {
+          const saved = localStorage.getItem('home-measurements');
+          return saved ? JSON.parse(saved) : DEFAULT_ROOMS;
+        };
+
+        const rooms = ref(loadSavedRooms());
+        const activeRoomId = ref(rooms.value[0].id);
+        const gasUrl = ref(localStorage.getItem('gas-web-app-url') || 'https://script.google.com/macros/s/AKfycbxuzhxu6FoUv0JczxG2nV4mT155dVaEB0AWzWUYN-Vxj7eEhy0Jkn0BbSPupe84Cmap/exec');
+        const featureTypes = ref(FEATURE_TYPES);
+        
+        const aiResponse = ref('');
+        const isAiLoading = ref(false);
+        const aiError = ref('');
+        const saveStatus = ref('');
+        const activeFeatureId = ref(null);
+
+        // 觀察資料變化自動存檔
+        watch(rooms, (newVal) => {
+          localStorage.setItem('home-measurements', JSON.stringify(newVal));
+        }, { deep: true });
+
+        watch(gasUrl, (newVal) => {
+          localStorage.setItem('gas-web-app-url', newVal);
+        });
+
+        const activeRoom = computed(() => {
+          return rooms.value.find(r => r.id === activeRoomId.value);
+        });
+
+        const validFeatures = computed(() => {
+          if (!activeRoom.value) return [];
+          return activeRoom.value.features.filter(f => f.x != null && f.y != null);
+        });
+
+        const saveStatusText = computed(() => {
+          if (saveStatus.value === 'saving') return '寫入中...';
+          if (saveStatus.value === 'success') return '已寫入試算表';
+          if (saveStatus.value === 'error') return '寫入失敗';
+          return '同步至試算表';
+        });
+
+        const addFeature = (x = null, y = null) => {
+          const newFeature = { id: Date.now(), type: '插座', desc: '', height: '', width: '', x, y };
+          const roomIndex = rooms.value.findIndex(r => r.id === activeRoomId.value);
+          rooms.value[roomIndex].features.push(newFeature);
+          activeFeatureId.value = newFeature.id;
+        };
+
+        const addMapFeature = (event) => {
+          if (!activeRoom.value.l || !activeRoom.value.w) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const x = ((event.clientX - rect.left) / rect.width) * 100;
+          const y = ((event.clientY - rect.top) / rect.height) * 100;
+          addFeature(x, y);
+        };
+
+        const deleteFeature = (featureId) => {
+          const roomIndex = rooms.value.findIndex(r => r.id === activeRoomId.value);
+          rooms.value[roomIndex].features = rooms.value[roomIndex].features.filter(f => f.id !== featureId);
+        };
+
+        const compressImage = (file) => {
+          return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.readAsDataURL(file);
+            reader.onload = (event) => {
+              const img = new Image();
+              img.src = event.target.result;
+              img.onload = () => {
+                const canvas = document.createElement('canvas');
+                const MAX_WIDTH = 800;
+                const MAX_HEIGHT = 800;
+                let width = img.width;
+                let height = img.height;
+
+                if (width > height) {
+                  if (width > MAX_WIDTH) { height *= MAX_WIDTH / width; width = MAX_WIDTH; }
+                } else {
+                  if (height > MAX_HEIGHT) { width *= MAX_HEIGHT / height; height = MAX_HEIGHT; }
+                }
+                
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, width, height);
+                resolve(canvas.toDataURL('image/jpeg', 0.7));
+              };
+            };
+          });
+        };
+
+        const handleImageUpload = async (event) => {
+          const files = Array.from(event.target.files);
+          if (files.length === 0) return;
+          
+          const compressedImages = await Promise.all(files.map(compressImage));
+          const roomIndex = rooms.value.findIndex(r => r.id === activeRoomId.value);
+          
+          if (!rooms.value[roomIndex].images) {
+            rooms.value[roomIndex].images = [];
+          }
+          rooms.value[roomIndex].images.push(...compressedImages);
+          event.target.value = ''; // 重置 input
+        };
+
+        const deleteImage = (index) => {
+          const roomIndex = rooms.value.findIndex(r => r.id === activeRoomId.value);
+          rooms.value[roomIndex].images.splice(index, 1);
+        };
+
+        const exportData = () => {
+          const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(rooms.value, null, 2));
+          const downloadAnchorNode = document.createElement('a');
+          downloadAnchorNode.setAttribute("href", dataStr);
+          downloadAnchorNode.setAttribute("download", "新屋量測紀錄.json");
+          document.body.appendChild(downloadAnchorNode);
+          downloadAnchorNode.click();
+          downloadAnchorNode.remove();
+        };
+
+        const importData = (event) => {
+          const file = event.target.files[0];
+          if (file) {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+              try {
+                rooms.value = JSON.parse(e.target.result);
+                alert('資料匯入成功！');
+              } catch (error) {
+                alert('檔案格式錯誤，請確認是否為正確的 JSON 檔。');
+              }
+            };
+            reader.readAsText(file);
+          }
+        };
+
+        const saveToGoogleSheets = async () => {
+          if (!gasUrl.value) {
+            alert('請確認 GAS Web App 網址設定');
+            return;
+          }
+
+          saveStatus.value = 'saving';
+          try {
+            // 傳送前先把照片拿掉，避免 payload 過大
+            const roomsWithoutImages = rooms.value.map(r => ({ ...r, images: [] }));
+            
+            const response = await fetch(gasUrl.value, {
+              method: 'POST',
+              redirect: 'follow',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'save', rooms: roomsWithoutImages })
+            });
+
+            const data = await response.json();
+            if (data.status === 'success') {
+              saveStatus.value = 'success';
+              setTimeout(() => saveStatus.value = '', 3000); 
+            } else {
+              throw new Error(data.message);
+            }
+          } catch (err) {
+            console.error(err);
+            saveStatus.value = 'error';
+            alert('儲存失敗：' + err.message);
+          }
+        };
+
+        const checkMeasurementsWithAI = async () => {
+          if (!gasUrl.value) {
+            aiError.value = '請確認 GAS Web App 網址設定';
+            return;
+          }
+
+          isAiLoading.value = true;
+          aiError.value = '';
+          aiResponse.value = '';
+
+          try {
+            const roomsWithoutImages = rooms.value.map(r => ({ ...r, images: [] }));
+
+            const response = await fetch(gasUrl.value, {
+              method: 'POST',
+              redirect: 'follow',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'checkAI', rooms: roomsWithoutImages })
+            });
+
+            const data = await response.json();
+            if (data.status === 'error') {
+              throw new Error(data.message || 'API 發生錯誤');
+            }
+            aiResponse.value = data.text;
+          } catch (err) {
+            aiError.value = '發生錯誤：' + err.message;
+          } finally {
+            isAiLoading.value = false;
+          }
+        };
+
+        return {
+          rooms, activeRoomId, gasUrl, featureTypes,
+          aiResponse, isAiLoading, aiError, saveStatus, saveStatusText, activeFeatureId,
+          activeRoom, validFeatures,
+          addFeature, addMapFeature, deleteFeature,
+          handleImageUpload, deleteImage,
+          exportData, importData, saveToGoogleSheets, checkMeasurementsWithAI
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>
